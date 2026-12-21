@@ -11,6 +11,11 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 import tools.jackson.databind.JsonNode;
 
+/**
+ * An event accepted from the sender application.
+ *
+ * The row doubles as an outbox entry: {@code publishedAt} stays {@code null} until the event has been handed to Kafka.
+ */
 @Entity
 @Table(name = "events")
 class Event {
@@ -38,6 +43,14 @@ class Event {
     protected Event() {
     }
 
+    /**
+     * Creates an unpublished event with a new id.
+     *
+     * @param idempotencyKey the key supplied by the sender
+     * @param type the event type
+     * @param customerId the customer the event belongs to
+     * @param payload the event payload, a JSON object
+     */
     Event(String idempotencyKey, String type, String customerId, JsonNode payload) {
         this.id = UUID.randomUUID();
         this.idempotencyKey = idempotencyKey;
@@ -47,10 +60,20 @@ class Event {
         this.createdAt = Instant.now();
     }
 
+    /**
+     * Records that the event has been published.
+     *
+     * @param now the publication time
+     */
     void markPublished(Instant now) {
         publishedAt = now;
     }
 
+    /**
+     * Tells whether the event has been published.
+     *
+     * @return {@code true} once {@link #markPublished} has been called
+     */
     boolean isPublished() {
         return publishedAt != null;
     }

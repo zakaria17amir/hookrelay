@@ -8,15 +8,33 @@ import java.net.UnknownHostException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+/**
+ * Decides whether a URL may be registered as a webhook endpoint.
+ *
+ * The URL must be absolute, at most 2000 characters and use {@code https}. When private URLs are not
+ * allowed, the host must also resolve only to public addresses; when they are allowed, plain {@code http}
+ * and private hosts are accepted.
+ */
 @Component
 class UrlPolicy {
 
     private final boolean allowPrivate;
 
+    /**
+     * Creates a policy.
+     *
+     * @param allowPrivate whether {@code http} and loopback, site-local, link-local or wildcard hosts are allowed
+     */
     UrlPolicy(@Value("${webhook.allow-private-urls:false}") boolean allowPrivate) {
         this.allowPrivate = allowPrivate;
     }
 
+    /**
+     * Checks a URL against the policy.
+     *
+     * @param url the candidate webhook URL
+     * @throws InvalidUrlException if the URL is blank, too long, malformed, not absolute, has a disallowed scheme or, when private URLs are not allowed, resolves to a private address or not at all
+     */
     // shortcut: checked at creation only, re-check at send time if untrusted customers can register URLs
     void validate(String url) {
         if (url == null || url.isBlank() || url.length() > 2000) {

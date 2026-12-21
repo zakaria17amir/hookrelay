@@ -1,3 +1,5 @@
+-- Subscriptions and the event types each one listens to. Event types are matched exactly.
+
 CREATE TABLE subscriptions (
     id          UUID PRIMARY KEY,
     customer_id VARCHAR(100)  NOT NULL,

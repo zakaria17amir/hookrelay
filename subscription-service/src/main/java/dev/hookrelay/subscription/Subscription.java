@@ -13,6 +13,11 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.Table;
 
+/**
+ * A customer URL that receives events of the listed types.
+ *
+ * Matching on event type is exact. A subscription is never deleted; {@link #deactivate()} turns it off.
+ */
 @Entity
 @Table(name = "subscriptions")
 class Subscription {
@@ -40,6 +45,14 @@ class Subscription {
     protected Subscription() {
     }
 
+    /**
+     * Creates an active subscription with a new id.
+     *
+     * @param customerId the owning customer
+     * @param url the webhook endpoint
+     * @param secret the signing secret
+     * @param eventTypes the exact event types to receive
+     */
     Subscription(String customerId, String url, String secret, Set<String> eventTypes) {
         this.id = UUID.randomUUID();
         this.customerId = customerId;
@@ -50,6 +63,9 @@ class Subscription {
         this.createdAt = Instant.now();
     }
 
+    /**
+     * Marks this subscription as inactive so it no longer matches events.
+     */
     void deactivate() {
         active = false;
     }
