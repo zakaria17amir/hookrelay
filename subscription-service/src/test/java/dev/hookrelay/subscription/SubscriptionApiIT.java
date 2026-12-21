@@ -92,6 +92,45 @@ class SubscriptionApiIT {
     }
 
     @Test
+    void internalLookupReturnsOnlyActiveExactMatches() {
+        JsonNode match = JSON.readTree(create("cust_42", "https://example.com/a", "transfer.completed").getBody());
+        String inactiveId = JSON.readTree(create("cust_42", "https://example.com/b", "transfer.completed").getBody())
+                .get("id").asString();
+        create("cust_42", "https://example.com/c", "transfer.failed");
+        create("cust_7", "https://example.com/d", "transfer.completed");
+        client.delete().uri("/subscriptions/{id}", inactiveId)
+                .header("X-Api-Key", "test-key").retrieve().toBodilessEntity();
+
+        ResponseEntity<String> response = client.get()
+                .uri("/internal/subscriptions?customerId=cust_42&eventType=transfer.completed")
+                .header("X-Api-Key", "test-key").retrieve().toEntity(String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode body = JSON.readTree(response.getBody());
+        assertThat(body).hasSize(1);
+        JsonNode item = body.get(0);
+        assertThat(item.get("id")).isEqualTo(match.get("id"));
+        assertThat(item.get("url").asString()).isEqualTo("https://example.com/a");
+        assertThat(item.get("secret")).isEqualTo(match.get("secret"));
+        assertThat(item.propertyNames()).containsExactlyInAnyOrder("id", "url", "secret");
+    }
+
+    @Test
+    void internalLookupRequiresBothParams() {
+        for (String query : new String[] {"eventType=transfer.completed", "customerId=cust_42", "customerId=cust_42&eventType="}) {
+            ResponseEntity<Void> response = client.get().uri("/internal/subscriptions?" + query)
+                    .header("X-Api-Key", "test-key").retrieve().toBodilessEntity();
+            assertThat(response.getStatusCode()).as(query).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    @Test
+    void rejectsInvalidUrl() {
+        assertThat(create("cust_42", "ftp://localhost/hook", "transfer.completed").getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void rejectsMissingOrWrongApiKey() {
         ResponseEntity<Void> missing = client.get().uri("/subscriptions?customerId=cust_42")
                 .retrieve().toBodilessEntity();

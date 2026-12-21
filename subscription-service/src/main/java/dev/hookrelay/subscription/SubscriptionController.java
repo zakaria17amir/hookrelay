@@ -15,13 +15,11 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequestMapping("/subscriptions")
 class SubscriptionController {
 
     private final SubscriptionService service;
@@ -46,21 +44,32 @@ class SubscriptionController {
         }
     }
 
-    @PostMapping
+    record InternalSubscription(UUID id, String url, String secret) {
+    }
+
+    @PostMapping("/subscriptions")
     @ResponseStatus(HttpStatus.CREATED)
     SubscriptionResponse create(@Valid @RequestBody CreateRequest request) {
         return SubscriptionResponse.of(
                 service.create(request.customerId(), request.url(), request.eventTypes()), true);
     }
 
-    @GetMapping
+    @GetMapping("/subscriptions")
     List<SubscriptionResponse> list(@RequestParam @NotBlank String customerId) {
         return service.listByCustomer(customerId).stream()
                 .map(s -> SubscriptionResponse.of(s, false))
                 .toList();
     }
 
-    @DeleteMapping("/{id}")
+    @GetMapping("/internal/subscriptions")
+    List<InternalSubscription> lookup(@RequestParam @NotBlank String customerId,
+            @RequestParam @NotBlank String eventType) {
+        return service.findActiveTargets(customerId, eventType).stream()
+                .map(s -> new InternalSubscription(s.getId(), s.getUrl(), s.getSecret()))
+                .toList();
+    }
+
+    @DeleteMapping("/subscriptions/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(@PathVariable UUID id) {
         service.deactivate(id);
