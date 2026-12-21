@@ -16,6 +16,7 @@
 
     <modules>
         <module>subscription-service</module>
+        <module>event-service</module>
     </modules>
 
     <properties>
