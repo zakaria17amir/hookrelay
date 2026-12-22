@@ -18,7 +18,7 @@ import tools.jackson.databind.JsonNode;
  */
 @Entity
 @Table(name = "events")
-class Event {
+public class Event {
 
     @Id
     private UUID id;
@@ -65,7 +65,7 @@ class Event {
      *
      * @param now the publication time
      */
-    void markPublished(Instant now) {
+    public void markPublished(Instant now) {
         publishedAt = now;
     }
 
@@ -74,27 +74,36 @@ class Event {
      *
      * @return {@code true} once {@link #markPublished} has been called
      */
-    boolean isPublished() {
+    public boolean isPublished() {
         return publishedAt != null;
     }
 
-    UUID getId() {
+    public UUID getId() {
         return id;
     }
 
-    String getType() {
+    public String getType() {
         return type;
     }
 
-    String getCustomerId() {
+    public String getCustomerId() {
         return customerId;
     }
 
-    JsonNode getPayload() {
+    public JsonNode getPayload() {
         return payload;
     }
 
-    Instant getCreatedAt() {
+    public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    /**
+     * Returns the publication time.
+     *
+     * @return when the event was published, or {@code null} if it has not been
+     */
+    public Instant getPublishedAt() {
+        return publishedAt;
     }
 }
