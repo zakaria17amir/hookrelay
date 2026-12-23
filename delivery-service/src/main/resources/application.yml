@@ -1,0 +1,7 @@
+server:
+  port: 8083
+
+webhook:
+  api-key: ${WEBHOOK_API_KEY:}
+  retry:
+    delays: 10s,1m,5m,30m,2h
