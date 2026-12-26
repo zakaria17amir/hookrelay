@@ -3,27 +3,67 @@ package dev.hookrelay.delivery.domain;
 import java.time.Instant;
 import java.util.UUID;
 
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 /**
  * One event to be delivered to one subscription, with its retry state.
  *
  * It carries everything needed to send, so sending never depends on another service.
  */
+@Entity
+@Table(name = "deliveries")
 public class Delivery {
 
-    private final UUID id;
-    private final UUID eventId;
-    private final UUID subscriptionId;
-    private final String customerId;
-    private final String eventType;
-    private final String url;
-    private final String secret;
-    private final String payload;
-    private final Instant eventCreatedAt;
-    private final Instant createdAt;
+    @Id
+    private UUID id;
+
+    @Column(name = "event_id")
+    private UUID eventId;
+
+    @Column(name = "subscription_id")
+    private UUID subscriptionId;
+
+    @Column(name = "customer_id")
+    private String customerId;
+
+    @Column(name = "event_type")
+    private String eventType;
+
+    private String url;
+
+    private String secret;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "payload", nullable = false, updatable = false)
+    private String payload;
+
+    @Column(name = "event_created_at")
+    private Instant eventCreatedAt;
+
+    @Column(name = "created_at")
+    private Instant createdAt;
+
+    @Enumerated(EnumType.STRING)
     private DeliveryStatus status;
+
+    @Column(name = "attempt_count")
     private int attemptCount;
+
+    @Column(name = "next_attempt_at")
     private Instant nextAttemptAt;
+
+    @Column(name = "delivered_at")
     private Instant deliveredAt;
+
+    protected Delivery() {
+    }
 
     private Delivery(UUID eventId, UUID subscriptionId, String customerId, String eventType, String url, String secret,
             String payload, Instant eventCreatedAt, Instant now) {
