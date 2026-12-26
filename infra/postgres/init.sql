@@ -1,0 +1,3 @@
+CREATE DATABASE subscriptions;
+CREATE DATABASE events;
+CREATE DATABASE deliveries;

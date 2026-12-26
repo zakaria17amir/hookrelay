@@ -18,6 +18,7 @@
         <module>subscription-service</module>
         <module>event-service</module>
         <module>delivery-service</module>
+        <module>demo-receiver</module>
     </modules>
 
     <properties>
