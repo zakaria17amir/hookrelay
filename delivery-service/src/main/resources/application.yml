@@ -20,5 +20,7 @@ webhook:
   api-key: ${WEBHOOK_API_KEY:}
   subscription-service:
     url: ${SUBSCRIPTION_SERVICE_URL:http://localhost:8082}
+  poller:
+    interval: 1s
   retry:
-    delays: 10s,1m,5m,30m,2h
+    delays: ${WEBHOOK_RETRY_DELAYS:10s,1m,5m,30m,2h}

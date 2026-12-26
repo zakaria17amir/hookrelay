@@ -1,5 +1,6 @@
 package dev.hookrelay.delivery.domain;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -31,6 +32,24 @@ public interface DeliveryRepository extends JpaRepository<Delivery, UUID> {
             ON CONFLICT (event_id, subscription_id) DO NOTHING
             """, nativeQuery = true)
     int insertIfAbsent(@Param("delivery") Delivery delivery);
+
+    /**
+     * Locks and returns pending deliveries that are due, oldest due time first.
+     *
+     * Rows locked by another transaction are skipped, so concurrent pollers never take the same delivery.
+     *
+     * @param now the current time
+     * @param limit the maximum number of rows
+     * @return due deliveries
+     */
+    @Query(value = """
+            SELECT * FROM deliveries
+            WHERE status = 'PENDING' AND next_attempt_at <= :now
+            ORDER BY next_attempt_at
+            LIMIT :limit
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<Delivery> findDueBatch(@Param("now") Instant now, @Param("limit") int limit);
 
     /**
      * Finds the deliveries created for an event.

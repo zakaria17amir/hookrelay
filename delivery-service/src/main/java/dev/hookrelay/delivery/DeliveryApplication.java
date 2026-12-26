@@ -4,12 +4,14 @@ import dev.hookrelay.delivery.domain.RetryPolicy;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * Entry point of the delivery service.
  */
 @SpringBootApplication
 @EnableConfigurationProperties(RetryPolicy.class)
+@EnableScheduling
 public class DeliveryApplication {
 
     /**

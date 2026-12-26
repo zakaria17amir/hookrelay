@@ -33,7 +33,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-@SpringBootTest(properties = "webhook.api-key=test-key")
+@SpringBootTest(properties = {"webhook.api-key=test-key", "webhook.poller.interval=1h"})
 @Import(TestcontainersConfig.class)
 class FanoutIT {
 
