@@ -1,100 +1,125 @@
 # Architecture
 
-This page shows what is built today and what is still planned. The source of truth for the target design is the
-[design spec](superpowers/specs/2026-12-20-webhook-delivery-design.md); the build order is in the
-[implementation plan](superpowers/plans/2026-12-20-webhook-delivery.md).
+All nine tasks of the [implementation plan](superpowers/plans/2026-12-20-webhook-delivery.md) are built. The target
+design and its reasoning are in the [design spec](superpowers/specs/2026-12-20-webhook-delivery-design.md). This page
+shows the system as it exists in the repository.
 
-| Status | Parts |
-|---|---|
-| Implemented (Tasks 1 to 3) | `subscription-service` (CRUD, URL rules, internal lookup, API key filter), `event-service` intake with idempotency (API key filter, `events` table) |
-| Planned (Tasks 4 to 9) | Outbox relay and Kafka (4), `delivery-service` (5 to 8), `demo-receiver`, Docker Compose, demo script (9) |
+| Module | Port | Database | Role |
+|---|---|---|---|
+| `event-service` | 8081 | `events` | Accepts events once per idempotency key and publishes them to Kafka through an outbox |
+| `subscription-service` | 8082 | `subscriptions` | Stores which customer URL wants which event types |
+| `delivery-service` | 8083 | `deliveries` | Consumes events, fans out to deliveries, sends signed webhooks, retries, logs every attempt, resends |
+| `demo-receiver` | 8090 | none | Fake customer server for the demo |
 
 ## 1. System architecture
-
-Solid boxes are implemented. Dashed boxes are planned and do not exist in the repository yet.
 
 ```mermaid
 flowchart LR
     sender["Sender app<br/>(fintech backend)"]
+    admin["Customer admin / operator"]
+    customer["Customer server<br/>(demo-receiver :8090)"]
 
-    subgraph implemented["Implemented"]
-        direction TB
-        evt["event-service :8081"]
-        evtdb[("events DB<br/>table events")]
-        sub["subscription-service :8082"]
-        subdb[("subscriptions DB<br/>tables subscriptions,<br/>subscription_event_types")]
-        evt --> evtdb
-        sub --> subdb
+    subgraph evtsvc["event-service :8081"]
+        evtapi["EventController<br/>EventService"]
+        relay["OutboxRelay<br/>every 1 s"]
     end
+    evtdb[("events DB<br/>events")]
 
-    subgraph planned["Planned"]
-        direction TB
-        kafka{{"Kafka<br/>topic webhook.events"}}
-        del["delivery-service :8083"]
-        deldb[("deliveries DB<br/>deliveries,<br/>delivery_attempts")]
-        recv["Customer webhook receivers<br/>(demo-receiver :8090 in the demo)"]
-        kafka --> del
-        del --> deldb
-        del -- "signed POST" --> recv
+    kafka{{"Kafka<br/>topic webhook.events<br/>3 partitions"}}
+
+    subgraph subsvc["subscription-service :8082"]
+        subapi["SubscriptionController<br/>SubscriptionService<br/>UrlPolicy"]
     end
+    subdb[("subscriptions DB<br/>subscriptions<br/>subscription_event_types")]
 
-    sender -- "POST /events<br/>Idempotency-Key" --> evt
-    sender -- "manage subscriptions" --> sub
-    evt -. "outbox relay (Task 4)" .-> kafka
-    del -. "GET /internal/subscriptions" .-> sub
+    subgraph delsvc["delivery-service :8083"]
+        consumer["EventConsumer<br/>DeliveryFanout<br/>SubscriptionClient"]
+        poller["DeliveryPoller<br/>every 1 s"]
+        claimer["DeliveryClaimer"]
+        sender2["WebhookSender"]
+        recorder["DeliveryRecorder"]
+        delapi["DeliveryController"]
+    end
+    deldb[("deliveries DB<br/>deliveries<br/>delivery_attempts")]
 
-    classDef todo stroke-dasharray: 5 5,fill:#f6f6f6,color:#555;
-    class kafka,del,deldb,recv todo;
+    sender -- "POST /events" --> evtapi
+    evtapi --> evtdb
+    relay -- "read unpublished<br/>mark published" --> evtdb
+    relay -- "publish JSON" --> kafka
+
+    admin -- "POST / GET / DELETE<br/>/subscriptions" --> subapi
+    subapi --> subdb
+
+    kafka --> consumer
+    consumer -- "GET /internal/subscriptions" --> subapi
+    consumer -- "insert, skip duplicates" --> deldb
+
+    poller --> claimer
+    claimer -- "claim due rows" --> deldb
+    poller --> sender2
+    poller --> recorder
+    recorder -- "state + attempt log" --> deldb
+    sender2 -- "signed POST" --> customer
+
+    admin -- "GET /deliveries<br/>POST /deliveries/id/resend" --> delapi
+    delapi --> deldb
 ```
 
-Each service owns its database. The services share no code, so `ApiKeyFilter` exists once per service.
+Each service owns its database and the services share no code, so each has its own `ApiKeyFilter`. Every endpoint
+except `/actuator/health` needs the header `X-Api-Key`; `demo-receiver` has no key check because it stands in for a
+customer's server.
 
 ## 2. Use cases
 
-GitHub's Mermaid has no UML use case diagram, so this is a flowchart with the system boundary as a subgraph. Dashed
-use cases are planned.
+GitHub's Mermaid has no UML use case diagram, so this is a flowchart with the system boundary as a subgraph.
 
 ```mermaid
 flowchart LR
     sender(["Sender Application"])
-    operator(["Merchant / Operator"])
-    receiver(["Customer Receiver"])
+    admin(["Customer Admin"])
+    operator(["Operator"])
+    customer(["Customer Server"])
 
-    subgraph system["Webhook Delivery Platform"]
+    subgraph system["HookRelay"]
         uc1(["Manage Subscriptions"])
         uc2(["Validate Webhook URL"])
         uc3(["Ingest Event with Idempotency"])
         uc4(["Inspect Event"])
-        uc5(["Relay Outbox to Kafka<br/>Planned"])
-        uc6(["Deliver and Retry Signed Webhooks<br/>Planned"])
-        uc7(["Inspect and Resend Deliveries<br/>Planned"])
+        uc5(["Relay Outbox to Kafka"])
+        uc6(["Fan Out Event to Deliveries"])
+        uc7(["Deliver and Retry Signed Webhooks"])
+        uc8(["List and Inspect Deliveries"])
+        uc9(["Resend Finished Delivery"])
     end
 
-    operator --- uc1
+    admin --- uc1
     uc1 -. "includes" .-> uc2
     sender --- uc3
     sender --- uc4
     uc3 -. "feeds" .-> uc5
     uc5 -. "feeds" .-> uc6
-    uc6 --- receiver
-    operator --- uc7
-
-    classDef todo stroke-dasharray: 5 5,fill:#f6f6f6,color:#555;
-    class uc5,uc6,uc7 todo;
+    uc6 -. "feeds" .-> uc7
+    uc7 --- customer
+    operator --- uc8
+    operator --- uc9
 ```
 
-Who may do what is not enforced per actor: every endpoint except `/actuator/health` takes the same `X-Api-Key`.
+Who may do what is not enforced per actor: all endpoints share one API key.
 
-## 3. Class diagram
+## 3. Class diagrams
 
-Both modules keep all classes package-private except the `*Application` entry points. `JpaRepository` and
-`OncePerRequestFilter` are Spring types. Records nested in the controllers are shown as separate classes.
+Classes are package-private except where another package needs them (for example `Event`, `EventRepository` and the
+`delivery-service` classes). `ApiKeyFilter` has the same shape in the three services: it extends
+`OncePerRequestFilter` with `shouldNotFilter` and `doFilterInternal`, and is picked up as a Spring component, so it is
+left out of the diagrams. Records nested in controllers are drawn as separate classes.
+
+### 3.1 Intake and subscriptions
 
 ```mermaid
 classDiagram
     direction LR
 
-    namespace dev_hookrelay_subscription {
+    namespace subscription_service {
         class SubscriptionController {
             +create(CreateRequest) SubscriptionResponse
             +list(String customerId) List~SubscriptionResponse~
@@ -150,16 +175,18 @@ classDiagram
             -Set~String~ eventTypes
             +deactivate() void
         }
-        class SubscriptionApiKeyFilter["ApiKeyFilter (subscription)"] {
-            +shouldNotFilter(request) boolean
-            +doFilterInternal(request, response, chain) void
-        }
     }
 
-    namespace dev_hookrelay_event {
+    namespace event_service {
         class EventController {
-            +create(String idempotencyKey, CreateRequest) ResponseEntity~CreatedResponse~
+            +create(String idempotencyKey, CreateEventRequest) ResponseEntity~CreatedResponse~
             +get(UUID id) EventResponse
+        }
+        class CreateEventRequest {
+            <<record>>
+            type
+            customerId
+            payload
         }
         class EventService {
             +accept(String idempotencyKey, String type, String customerId, JsonNode payload) AcceptResult
@@ -173,6 +200,7 @@ classDiagram
         class EventRepository {
             <<interface>>
             +findByIdempotencyKey(String) Optional~Event~
+            +findPendingBatch() List~Event~
         }
         class Event {
             -UUID id
@@ -184,10 +212,23 @@ classDiagram
             -Instant publishedAt
             +markPublished(Instant now) void
             +isPublished() boolean
+            +getPublishedAt() Instant
         }
-        class EventApiKeyFilter["ApiKeyFilter (event)"] {
-            +shouldNotFilter(request) boolean
-            +doFilterInternal(request, response, chain) void
+        class OutboxRelay {
+            +publishPending() int
+        }
+        class EventMessage {
+            <<record>>
+            id
+            type
+            customerId
+            payload
+            createdAt
+            +from(Event event)$ EventMessage
+        }
+        class KafkaTopicConfig {
+            +String TOPIC$
+            ~webhookEventsTopic() NewTopic
         }
     }
 
@@ -201,26 +242,215 @@ classDiagram
     SubscriptionRepository ..> Subscription
 
     EventController --> EventService
+    EventController ..> CreateEventRequest
     EventService --> EventRepository
     EventService ..> AcceptResult
     EventRepository ..> Event
+    OutboxRelay --> EventRepository
+    OutboxRelay ..> EventMessage
+    OutboxRelay ..> KafkaTopicConfig : topic name
+    EventMessage ..> Event
 ```
 
-`ApiKeyFilter` has the same shape in both modules: it extends `OncePerRequestFilter` and is registered as a Spring
-component, so it has no explicit relation to the controllers.
+The two `CreateRequest` records in the controllers are named differently here only to keep the diagram unambiguous; in
+the code both are called `CreateRequest`, nested in their controller.
+
+### 3.2 Delivery and demo receiver
+
+```mermaid
+classDiagram
+    direction LR
+
+    namespace delivery_domain {
+        class Delivery {
+            -UUID id
+            -UUID eventId
+            -UUID subscriptionId
+            -String customerId
+            -String eventType
+            -String url
+            -String secret
+            -String payload
+            -Instant eventCreatedAt
+            -Instant createdAt
+            -DeliveryStatus status
+            -int attemptCount
+            -Instant nextAttemptAt
+            -Instant deliveredAt
+            +pending(...)$ Delivery
+            +leaseUntil(Instant until) void
+            +recordSuccess(Instant now) void
+            +recordFailure(RetryPolicy policy, Instant now) void
+            +resend(Instant now) void
+        }
+        class DeliveryStatus {
+            <<enumeration>>
+            PENDING
+            DELIVERED
+            DEAD
+        }
+        class RetryPolicy {
+            -List~Duration~ delays
+            +maxAttempts() int
+            +nextAttemptAt(int failedAttempts, Instant now) Optional~Instant~
+            +delays() List~Duration~
+        }
+        class WebhookSigner {
+            +sign(String secret, long timestampSeconds, byte[] body)$ String
+        }
+        class DeliveryRepository {
+            <<interface>>
+            +insertIfAbsent(Delivery) int
+            +findDueBatch(Instant now, int limit) List~Delivery~
+            +findByEventId(UUID eventId) List~Delivery~
+        }
+    }
+
+    namespace delivery_consuming {
+        class EventConsumer {
+            +onEvent(EventMessage event) void
+        }
+        class DeliveryFanout {
+            +createDeliveries(EventMessage event) int
+        }
+        class SubscriptionClient {
+            +findMatching(String customerId, String eventType) List~SubscriptionTarget~
+        }
+        class SubscriptionTarget {
+            <<record>>
+            id
+            url
+            secret
+        }
+        class ConsumedEventMessage["EventMessage (consuming)"] {
+            <<record>>
+            id
+            type
+            customerId
+            payload
+            createdAt
+        }
+        class KafkaConsumerConfig {
+            ~eventMessageDeserializer(JsonMapper) DefaultKafkaConsumerFactoryCustomizer
+            ~kafkaErrorHandler() DefaultErrorHandler
+        }
+    }
+
+    namespace delivery_sending {
+        class DeliveryPoller {
+            +pollOnce() int
+        }
+        class DeliveryClaimer {
+            +claimDue(Instant now, int limit) List~Delivery~
+        }
+        class WebhookSender {
+            +send(Delivery delivery, Instant now) AttemptResult
+        }
+        class AttemptResult {
+            <<record>>
+            responseStatus
+            error
+            durationMs
+            +success() boolean
+        }
+        class DeliveryRecorder {
+            +record(UUID deliveryId, AttemptResult result, Instant now) void
+        }
+        class DeliveryAttempt {
+            -UUID id
+            -UUID deliveryId
+            -int attemptNumber
+            -Instant attemptedAt
+            -Integer responseStatus
+            -String error
+            -long durationMs
+        }
+        class DeliveryAttemptRepository {
+            <<interface>>
+            +findByDeliveryIdOrderByAttemptedAtAscAttemptNumberAsc(UUID) List~DeliveryAttempt~
+        }
+    }
+
+    namespace delivery_api {
+        class DeliveryController {
+            +list(UUID eventId, String customerId, DeliveryStatus status, int page, int size) List~DeliveryView~
+            +get(UUID id) DeliveryView
+            +resend(UUID id) DeliveryView
+        }
+        class DeliveryView {
+            <<record>>
+            +summary(Delivery)$ DeliveryView
+            +detail(Delivery, List~DeliveryAttempt~)$ DeliveryView
+        }
+        class AttemptView {
+            <<record>>
+            +of(DeliveryAttempt)$ AttemptView
+        }
+    }
+
+    namespace demo_receiver {
+        class HookController {
+            +ok(byte[] body, String eventId, String timestamp, String signature) ResponseEntity~Void~
+            +flaky(byte[] body, String eventId, String timestamp, String signature) ResponseEntity~Void~
+        }
+        class AdminController {
+            +setSecret(String target, String secret) void
+            +setFlaky(boolean fail) void
+        }
+        class ReceiverState {
+            +setSecret(String target, String secret) void
+            +secret(String target) Optional~String~
+            +isFailing() boolean
+            +setFailing(boolean fail) void
+            +reset() void
+        }
+    }
+
+    EventConsumer --> DeliveryFanout
+    EventConsumer ..> ConsumedEventMessage
+    DeliveryFanout --> SubscriptionClient
+    DeliveryFanout --> DeliveryRepository
+    SubscriptionClient ..> SubscriptionTarget
+    KafkaConsumerConfig ..> ConsumedEventMessage : deserializes
+    DeliveryFanout ..> Delivery : creates
+
+    DeliveryPoller --> DeliveryClaimer
+    DeliveryPoller --> WebhookSender
+    DeliveryPoller --> DeliveryRecorder
+    DeliveryClaimer --> DeliveryRepository
+    WebhookSender ..> WebhookSigner
+    WebhookSender ..> AttemptResult
+    DeliveryRecorder --> DeliveryRepository
+    DeliveryRecorder --> DeliveryAttemptRepository
+    DeliveryRecorder --> RetryPolicy
+    DeliveryRecorder ..> DeliveryAttempt
+    Delivery --> DeliveryStatus
+    Delivery ..> RetryPolicy
+
+    DeliveryController --> DeliveryRepository
+    DeliveryController --> DeliveryAttemptRepository
+    DeliveryController ..> DeliveryView
+    DeliveryView ..> AttemptView
+
+    HookController --> ReceiverState
+    AdminController --> ReceiverState
+```
+
+`ConsumedEventMessage` is the `delivery-service` copy of `EventMessage`; the two modules share no code, so the record is
+declared in both. Its constructor rejects missing fields, a blank `type` or `customerId`, and a payload that is not a
+JSON object, which makes such a message a permanent failure that is skipped.
 
 ## 4. Entity-relationship diagram
 
-Only the tables created by the two `V1__init.sql` migrations exist. The `deliveries` and `delivery_attempts` tables of
-the planned `delivery-service` are described in the
-[design spec](superpowers/specs/2026-12-20-webhook-delivery-design.md#delivery-service).
-
-The two databases are separate. `events` has no foreign key to `subscriptions`; events and subscriptions only meet in
-`delivery-service` through the customer id and event type.
+Three databases, five tables, taken from the three `V1__init.sql` files. The relationships between databases are
+logical only: there is no foreign key across databases.
 
 ```mermaid
 erDiagram
     subscriptions ||--|{ subscription_event_types : "has (ON DELETE CASCADE)"
+    events ||..o{ deliveries : "logical, event_id"
+    subscriptions ||..o{ deliveries : "logical, subscription_id"
+    deliveries ||--o{ delivery_attempts : "logged by"
 
     subscriptions {
         UUID id PK
@@ -245,17 +475,66 @@ erDiagram
         TIMESTAMPTZ created_at "NOT NULL"
         TIMESTAMPTZ published_at "NULL until published"
     }
+
+    deliveries {
+        UUID id PK
+        UUID event_id UK "NOT NULL, unique with subscription_id"
+        UUID subscription_id UK "NOT NULL"
+        VARCHAR(100) customer_id "NOT NULL"
+        VARCHAR(100) event_type "NOT NULL"
+        VARCHAR(2000) url "NOT NULL"
+        VARCHAR(255) secret "NOT NULL"
+        JSONB payload "NOT NULL"
+        TIMESTAMPTZ event_created_at "NOT NULL"
+        VARCHAR(20) status "NOT NULL, PENDING or DELIVERED or DEAD"
+        INT attempt_count "NOT NULL"
+        TIMESTAMPTZ next_attempt_at "NOT NULL"
+        TIMESTAMPTZ created_at "NOT NULL"
+        TIMESTAMPTZ delivered_at "NULL until delivered"
+    }
+
+    delivery_attempts {
+        UUID id PK
+        UUID delivery_id FK "NOT NULL"
+        INT attempt_number "NOT NULL"
+        TIMESTAMPTZ attempted_at "NOT NULL"
+        INT response_status "NULL if no response"
+        VARCHAR(500) error "NULL if a response arrived"
+        BIGINT duration_ms "NOT NULL"
+    }
 ```
 
-`events` also has a partial index `idx_events_unpublished (created_at) WHERE published_at IS NULL`, for the planned
-outbox relay.
+Extra indexes: `idx_subscriptions_customer_id`; on `events` the partial `idx_events_unpublished (created_at) WHERE
+published_at IS NULL` for the relay; on `deliveries` the partial `idx_deliveries_due (next_attempt_at) WHERE status =
+'PENDING'` for the poller, `idx_deliveries_customer_created (customer_id, created_at DESC)` and
+`idx_deliveries_event (event_id)` for the read API; `idx_delivery_attempts_delivery (delivery_id, attempt_number)`.
 
-## 5. Sequence diagrams
+## 5. Delivery lifecycle
 
-### 5.1 Idempotent event intake (implemented)
+`maxAttempts` is the number of configured retry delays plus one (6 with the default `10s,1m,5m,30m,2h`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING : created by DeliveryFanout
+    PENDING --> DELIVERED : 2xx response
+    PENDING --> PENDING : failed attempt and attempts left, next attempt after the n-th delay
+    PENDING --> DEAD : failed attempt number maxAttempts
+    DELIVERED --> PENDING : resend
+    DEAD --> PENDING : resend
+    note right of PENDING
+        resend of a PENDING delivery answers 409
+        redirects, timeouts and connection errors are failures
+    end note
+```
+
+A resend sets `attemptCount` to 0 and makes the delivery due immediately. Earlier attempts stay in `delivery_attempts`.
+
+## 6. Sequence diagrams
+
+### 6.1 Idempotent event intake
 
 `EventService.accept` is deliberately not transactional. The insert runs in its own transaction through
-`saveAndFlush`, so when it fails on the unique constraint, only that transaction is rolled back and the follow-up
+`saveAndFlush`, so when it fails on the unique constraint only that transaction is rolled back and the follow-up
 lookup runs in a fresh one.
 
 ```mermaid
@@ -297,16 +576,17 @@ sequenceDiagram
     end
 ```
 
-### 5.2 Subscription creation and internal lookup (implemented)
+### 6.2 Subscription creation and internal lookup
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant A as Operator or sender app
+    participant A as Customer admin
     participant C as SubscriptionController
     participant V as SubscriptionService
     participant P as UrlPolicy
     participant DB as subscriptions DB
+    participant D as SubscriptionClient (delivery-service)
 
     A->>C: POST /subscriptions (customerId, url, eventTypes)
     C->>C: validate sizes and non-blank fields
@@ -321,48 +601,61 @@ sequenceDiagram
     V-->>C: Subscription
     C-->>A: 201 {id, customerId, url, eventTypes, active, secret}
 
-    Note over A,DB: Lookup used later by delivery-service (planned caller)
-    A->>C: GET /internal/subscriptions?customerId=&eventType=
+    Note over D,DB: Lookup used by delivery-service for each event
+    D->>C: GET /internal/subscriptions?customerId=&eventType= (X-Api-Key)
     C->>V: findActiveTargets(customerId, eventType)
     V->>DB: active subscriptions with exactly this event type
     DB-->>V: rows
-    C-->>A: 200 [{id, url, secret}]
+    C-->>D: 200 [{id, url, secret}]
 ```
 
-### 5.3 End-to-end outbox and delivery (planned)
-
-This is the target architecture from the spec. Nothing after the first two steps exists yet.
+### 6.3 End to end: relay, fan-out, signed delivery, retry and resend
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant S as Sender app
     participant E as event-service
+    participant R as OutboxRelay
     participant K as Kafka webhook.events
-    participant D as delivery-service
+    participant EC as EventConsumer and DeliveryFanout
     participant U as subscription-service
-    participant R as Customer receiver
+    participant DB as deliveries DB
+    participant P as DeliveryPoller
+    participant W as WebhookSender
+    participant C as Customer server
+    participant O as Operator
 
-    S->>E: POST /events (implemented)
-    E->>E: store row with published_at NULL (implemented)
-    loop every 1 s (Task 4)
-        E->>E: read up to 100 unpublished rows, FOR UPDATE SKIP LOCKED
-        E->>K: send, wait for broker ack
-        E->>E: set published_at
+    S->>E: POST /events
+    E->>E: store row with published_at NULL
+    E-->>S: 202 {id}
+
+    loop every webhook.relay.interval (1 s)
+        R->>E: findPendingBatch (up to 100, FOR UPDATE SKIP LOCKED)
+        R->>K: send EventMessage, wait up to 5 s for ack
+        R->>E: markPublished (stops the batch at the first failure)
     end
-    K->>D: EventMessage (Task 6)
-    D->>U: GET /internal/subscriptions?customerId=&eventType=
-    U-->>D: targets (id, url, secret)
-    D->>D: insert one delivery per target, ON CONFLICT DO NOTHING
-    loop every 1 s (Task 7)
-        D->>D: claim due PENDING rows, 60 s lease
-        D->>R: POST signed body (X-Webhook-Signature v1=HMAC-SHA256)
+
+    K->>EC: EventMessage
+    EC->>U: GET /internal/subscriptions (outside any DB transaction)
+    U-->>EC: targets (id, url, secret)
+    EC->>DB: insertIfAbsent per target (ON CONFLICT DO NOTHING)
+    Note over EC,K: lookup or insert failure is retried every 2 s without limit, unparseable message is skipped
+
+    loop every webhook.poller.interval (1 s)
+        P->>DB: claimDue (50 rows, FOR UPDATE SKIP LOCKED, lease 60 s)
+        P->>W: send on a virtual thread
+        W->>C: POST signed JSON (X-Webhook-Id, X-Webhook-Timestamp, X-Webhook-Signature v1=hex)
         alt 2xx
-            D->>D: status DELIVERED, log attempt
-        else failure and attempts left
-            D->>D: next_attempt_at from retry delays, log attempt
-        else sixth failure
-            D->>D: status DEAD, log attempt
+            C-->>W: 200
+            P->>DB: DeliveryRecorder.record: DELIVERED, attempt logged
+        else non-2xx, redirect, timeout or connection error, attempts left
+            P->>DB: record: stays PENDING, next_attempt_at after the n-th delay, attempt logged
+        else failure on the last attempt
+            P->>DB: record: DEAD, attempt logged
         end
     end
+
+    O->>DB: GET /deliveries and GET /deliveries/id via DeliveryController
+    O->>DB: POST /deliveries/id/resend (DEAD or DELIVERED becomes PENDING with attemptCount 0)
 ```
